@@ -356,3 +356,17 @@ func TestLLDPDetail(t *testing.T) {
 		t.Fatalf("%+v", ls)
 	}
 }
+
+func TestMalformedIsBounded(t *testing.T) {
+	n := net{t, weave.New(weave.Options{})}
+	for i := range 1100 {
+		src := frame.MAC{0x00, 0x00, 0x5e, 0x00, byte(i >> 8), byte(i)}
+		n.send("z", frame.LLDP, src, 0, []byte{0, 0}, time.Duration(i)*time.Millisecond)
+	}
+	if s := n.w.Summary(); s.Dropped != 76 {
+		t.Fatalf("%+v", s)
+	}
+	if got := codes(n.w.Findings())["malformed"]; len(got) != 1024 {
+		t.Fatalf("%d malformed findings", len(got))
+	}
+}

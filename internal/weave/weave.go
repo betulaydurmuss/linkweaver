@@ -41,6 +41,10 @@ func (o *Options) defaults() {
 // maxClaims bounds the root changes kept for one speaker.
 const maxClaims = 64
 
+// maxMalformed bounds the senders of unreadable frames kept; past it
+// they are only counted as dropped.
+const maxMalformed = 1024
+
 // Weave is the analysis of one capture. It is not safe for concurrent use.
 type Weave struct {
 	opts        Options
@@ -298,6 +302,10 @@ func (w *Weave) bad(seg *segment, mac frame.MAC, proto string, err error, t time
 	k := malKey{seg: seg.key, mac: mac, proto: proto}
 	m := w.malformed[k]
 	if m == nil {
+		if len(w.malformed) >= maxMalformed {
+			w.dropped++
+			return
+		}
 		m = &malformed{label: seg.label, first: t}
 		w.malformed[k] = m
 		w.malOrder = append(w.malOrder, k)
