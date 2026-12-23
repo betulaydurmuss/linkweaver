@@ -256,3 +256,27 @@ func Text(b []byte) string {
 	}, s)
 	return strings.TrimRight(strings.TrimSpace(s), "\x00")
 }
+
+// Speed returns the link speed in Mb/s and the duplex the MAU type names,
+// or 0 and "" for types it does not know.
+func Speed(mau uint16) (int, string) {
+	switch {
+	case mau >= 10 && mau <= 30:
+		t := []struct {
+			speed int
+			half  bool
+		}{
+			{10, true}, {10, false}, {10, true}, {10, false}, {100, true},
+			{100, true}, {100, false}, {100, true}, {100, false}, {100, true}, {100, false},
+			{1000, true}, {1000, false}, {1000, true}, {1000, false}, {1000, true}, {1000, false},
+			{1000, true}, {1000, false}, {1000, true}, {1000, false},
+		}[mau-10]
+		if t.half {
+			return t.speed, "half"
+		}
+		return t.speed, "full"
+	case mau >= 31 && mau <= 39:
+		return 10000, "full"
+	}
+	return 0, ""
+}
