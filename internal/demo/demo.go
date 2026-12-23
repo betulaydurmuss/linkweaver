@@ -269,6 +269,7 @@ func Frames() []Frame {
 	g := &gen{c: build()}
 	g.spanningTree()
 	g.discovery()
+	g.noise()
 	slices.SortStableFunc(g.frames, func(a, b Frame) int {
 		if a.At != b.At {
 			if a.At < b.At {
@@ -369,5 +370,16 @@ func (g *gen) cdp(e end) cdp.Advert {
 		Addresses: []netip.Addr{ip(b.mac[5])}, Mgmt: []netip.Addr{ip(b.mac[5])},
 		Caps: b.ccaps, Software: b.software, Platform: b.platform, VTPDomain: "campus",
 		NativeVLAN: e.native, Duplex: e.duplex,
+	}
+}
+
+// noise adds a host's broadcasts and a fuzzer's broken LLDP on the desk
+// port of acc-2.
+func (g *gen) noise() {
+	for at := 3.0; at < Length.Seconds(); at += 15 {
+		g.emit(at, 10, frame.Build(frame.Other, mac(0x98), 0, []byte("who has 192.0.2.1")))
+	}
+	for i := range 3 {
+		g.emit(100+float64(i), 10, frame.Build(frame.LLDP, mac(0x99), 0, []byte{0x02, 0x07, 0x04, 0xff}))
 	}
 }
