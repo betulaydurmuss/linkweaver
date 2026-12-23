@@ -177,6 +177,32 @@ func Parse(b []byte) (BPDU, error) {
 	return p, nil
 }
 
+// ParsePVST reads a PVST+ BPDU: an 802.1D or RSTP BPDU followed by a TLV
+// that names its VLAN.
+func ParsePVST(b []byte) (BPDU, error) {
+	p, err := Parse(b)
+	if err != nil {
+		return p, err
+	}
+	at := configLen
+	if p.Type == TypeRST {
+		at = rstLen
+	}
+	if p.Type != TypeTCN {
+		p.VLAN = vlanTLV(b[min(at, len(b)):])
+	}
+	return p, nil
+}
+
+// vlanTLV reads the VLAN TLV that follows a PVST+ BPDU: type 0, length 2,
+// then the VLAN. It returns 0 when there is none.
+func vlanTLV(t []byte) int {
+	if len(t) < 6 || binary.BigEndian.Uint16(t) != 0 || binary.BigEndian.Uint16(t[2:]) != 2 {
+		return 0
+	}
+	return int(binary.BigEndian.Uint16(t[4:]))
+}
+
 // timer reads a timer in 256ths of a second.
 func timer(b []byte) time.Duration {
 	return time.Duration(binary.BigEndian.Uint16(b)) * time.Second / 256
