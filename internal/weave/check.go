@@ -3,6 +3,7 @@ package weave
 import (
 	"cmp"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -130,6 +131,18 @@ func (w *Weave) check(m *model) []Finding {
 		}
 	}
 	c.lost()
+	for _, t := range m.trees {
+		for _, v := range slices.Sorted(maps.Keys(t.ids)) {
+			id := t.ids[v]
+			if id.Priority != stp.DefaultPriority {
+				continue
+			}
+			rd := m.deviceByMAC(id.MAC)
+			c.add("default-priority", KindTree, t.label(), fmt.Sprint(t.vlan),
+				fmt.Sprintf("%s is named root by %s with the default priority %d", bridgeText(id.String(), devID(rd)), plural(t.claims[v], "bridge"), stp.DefaultPriority),
+				[]*device{rd}, t.claims[v], time.Time{}, time.Time{})
+		}
+	}
 	for _, k := range w.malOrder {
 		mf := w.malformed[k]
 		c.add("malformed", KindSegment, mf.label, k.seg,
