@@ -8,6 +8,7 @@ import (
 
 	"github.com/betulaydurmuss/linkweaver/internal/cdp"
 	"github.com/betulaydurmuss/linkweaver/internal/frame"
+	"github.com/betulaydurmuss/linkweaver/internal/lldp"
 	"github.com/betulaydurmuss/linkweaver/internal/pcap"
 	"github.com/betulaydurmuss/linkweaver/internal/policy"
 	"github.com/betulaydurmuss/linkweaver/internal/stp"
@@ -149,5 +150,24 @@ func TestMalformedNeedsNoSpeaker(t *testing.T) {
 	}
 	if got := codes(n.w.Findings())["malformed"]; len(got) != 2 {
 		t.Fatalf("%+v", got)
+	}
+}
+
+func TestLLDPDetail(t *testing.T) {
+	n := net{t, weave.New(weave.Options{})}
+	ad := func(name, port string, mau uint16, mtu int) []byte {
+		return lldp.Marshal(lldp.Advert{
+			Chassis: lldp.ID{Subtype: 4, Value: name + "-chassis"}, Port: lldp.ID{Subtype: 5, Value: port}, TTL: 120,
+			SysName: name, SysDesc: "Example Switch OS 9.1", Caps: 0x04, Enabled: 0x04, PVID: 1, AutoNeg: true, MAU: mau, MaxFrame: mtu,
+		})
+	}
+	for i := range 4 {
+		at := time.Duration(i) * 30 * time.Second
+		n.send("p", frame.LLDP, mac(1), 0, ad("edge-a", "ge-0/0/1", 30, 9216), at)
+		n.send("p", frame.LLDP, mac(2), 0, ad("edge-b", "ge-0/0/1", 16, 1518), at)
+	}
+	ls := n.w.Links()
+	if len(ls) != 1 || len(ls[0].Mismatch) != 2 || !strings.HasPrefix(ls[0].Mismatch[0], "max frame") || ls[0].Level != weave.Warn {
+		t.Fatalf("%+v", ls)
 	}
 }

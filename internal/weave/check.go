@@ -121,6 +121,14 @@ func (w *Weave) check(m *model) []Finding {
 				fmt.Sprintf("%s runs %s duplex and %s %s", l.a.label(), duplexOf(l.a), l.b.label(), duplexOf(l.b)), devs, 1, first, last)
 		}
 	}
+	for _, l := range m.links {
+		devs := []*device{l.a.dev, l.b.dev}
+		first, last := linkTimes(l)
+		if l.mtu {
+			c.add("mtu-mismatch", KindLink, l.label(), l.id,
+				fmt.Sprintf("%s takes frames up to %d bytes and %s up to %d", l.a.label(), maxFrameOf(l.a), l.b.label(), maxFrameOf(l.b)), devs, 1, first, last)
+		}
+	}
 	for _, k := range w.malOrder {
 		mf := w.malformed[k]
 		c.add("malformed", KindSegment, mf.label, k.seg,
