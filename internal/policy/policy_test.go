@@ -127,6 +127,30 @@ func TestPortKey(t *testing.T) {
 	}
 }
 
+func TestLoadErrors(t *testing.T) {
+	cases := map[string]string{
+		"root\n":                       "campus.policy:1: root:",
+		"\ndevice\n":                   "campus.policy:2: device:",
+		"edge acc-1\n":                 "edge:",
+		"stp-version fast\n":           "stp-version:",
+		"stp-version\n":                "stp-version:",
+		"max-changes\n":                "max-changes: want",
+		"max-changes 0\n":              "max-changes: \"0\"",
+		"max-changes many\n":           "max-changes: \"many\"",
+		"vlan 10\n":                    "unknown statement \"vlan\"",
+		strings.Repeat("x", maxLine+1): "line longer",
+	}
+	for in, want := range cases {
+		_, err := Load(strings.NewReader(in), "campus.policy")
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%.20q: %v", in, err)
+		}
+	}
+	if _, err := Load(failReader{}, "x"); err == nil || !strings.Contains(err.Error(), "x: boom") {
+		t.Fatal(err)
+	}
+}
+
 type failReader struct{}
 
 func (failReader) Read([]byte) (int, error) { return 0, errors.New("boom") }
