@@ -148,6 +148,16 @@ func (w *Weave) check(m *model) []Finding {
 		c.add("malformed", KindSegment, mf.label, k.seg,
 			fmt.Sprintf("%d unreadable %s from %s on %s: %s", mf.n, k.proto, k.mac, mf.label, mf.err), nil, mf.n, mf.first, mf.last)
 	}
+	for _, sv := range m.segs {
+		if len(sv.devices) != 1 {
+			continue
+		}
+		d := sv.devices[0]
+		if v := versionText(d); v != "" && (d.role == "switch" || d.role == "router") {
+			c.add("version-exposed", KindDevice, d.id, d.id,
+				fmt.Sprintf("told %q on %s, where it was the only device", v, sv.seg.label), []*device{d}, 1, sv.seg.first, sv.seg.last)
+		}
+	}
 	order := map[string]int{}
 	for i, ch := range Checks {
 		order[ch.Code] = i
