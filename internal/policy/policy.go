@@ -230,3 +230,30 @@ func (p *Policy) statement(f []string) error {
 	}
 	return nil
 }
+
+// Format writes p back as a policy file, after a comment.
+func Format(w io.Writer, p *Policy, comment string) error {
+	var b strings.Builder
+	for _, line := range strings.Split(strings.TrimSpace(comment), "\n") {
+		if line != "" {
+			fmt.Fprintf(&b, "# %s\n", line)
+		}
+	}
+	if len(p.Roots) > 0 {
+		fmt.Fprintf(&b, "root %s\n", strings.Join(p.Roots, " "))
+	}
+	for i := 0; i < len(p.Devices); i += 6 {
+		fmt.Fprintf(&b, "device %s\n", strings.Join(p.Devices[i:min(i+6, len(p.Devices))], " "))
+	}
+	for _, e := range p.Edges {
+		fmt.Fprintf(&b, "edge %s %s\n", e.Device, strings.Join(e.Ports, " "))
+	}
+	if p.Version != "" {
+		fmt.Fprintf(&b, "stp-version %s\n", p.Version)
+	}
+	if p.MaxChanges > 0 {
+		fmt.Fprintf(&b, "max-changes %d\n", p.MaxChanges)
+	}
+	_, err := io.WriteString(w, b.String())
+	return err
+}

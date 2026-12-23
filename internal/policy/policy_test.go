@@ -155,6 +155,30 @@ type failReader struct{}
 
 func (failReader) Read([]byte) (int, error) { return 0, errors.New("boom") }
 
+func TestFormatRoundTrip(t *testing.T) {
+	p := load(t, campus+"device a b c d e f g\n")
+	var b strings.Builder
+	if err := Format(&b, p, "Drafted for a test.\n\nSecond line."); err != nil {
+		t.Fatal(err)
+	}
+	out := b.String()
+	if !strings.HasPrefix(out, "# Drafted for a test.\n# Second line.\nroot core-1") || !strings.Contains(out, "device c d e f g\n") {
+		t.Fatal(out)
+	}
+	q := load(t, out)
+	q.Source = p.Source
+	if !reflect.DeepEqual(p, q) {
+		t.Fatalf("\n got %+v\nwant %+v", q, p)
+	}
+	var e strings.Builder
+	if err := Format(&e, load(t, ""), ""); err != nil || e.String() != "" {
+		t.Fatalf("%q %v", e.String(), err)
+	}
+	if err := Format(failWriter{}, p, ""); err == nil {
+		t.Fatal("a failing writer was accepted")
+	}
+}
+
 type failWriter struct{}
 
 func (failWriter) Write([]byte) (int, error) { return 0, errors.New("disk full") }
