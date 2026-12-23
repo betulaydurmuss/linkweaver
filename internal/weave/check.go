@@ -84,6 +84,7 @@ func (w *Weave) check(m *model) []Finding {
 				fmt.Sprintf("the root moved %s: %s", times(len(t.moves)), strings.Join(parts, ", ")), devs, len(t.moves), t.moves[0].Time, t.moves[len(t.moves)-1].Time)
 		}
 	}
+	c.churn()
 	for _, t := range m.trees {
 		if len(t.claims) > 1 {
 			var roots []string
@@ -252,6 +253,49 @@ func (c *checker) edges() {
 				append([]*device{pt.dev}, from...), n, first, last)
 		}
 	}
+}
+
+// churn raises topology-churn when any minute held more topology changes
+// than allowed.
+func (c *checker) churn() {
+	limit := c.w.opts.Policy.Limits().MaxChanges
+	secs := c.w.sortedSeconds()
+	peak, at := 0, int64(0)
+	j, sum := 0, 0
+	for _, k := range secs {
+		sum += c.w.seconds[k].tc
+		for secs[j] <= k-60 {
+			sum -= c.w.seconds[secs[j]].tc
+			j++
+		}
+		if sum > peak {
+			peak, at = sum, k
+		}
+	}
+	if peak <= limit {
+		return
+	}
+	var top []*bridge
+	var total int
+	for _, t := range c.m.trees {
+		for _, br := range t.bridges {
+			total += br.tcs
+			if br.tcs > 0 {
+				top = append(top, br)
+			}
+		}
+	}
+	slices.SortStableFunc(top, func(a, b *bridge) int { return cmp.Compare(b.tcs, a.tcs) })
+	var parts []string
+	devs := []*device{}
+	for _, br := range top[:min(3, len(top))] {
+		parts = append(parts, fmt.Sprintf("%s %d", br.dev.id, br.tcs))
+		devs = append(devs, br.dev)
+	}
+	end := time.Unix(at, 0).UTC()
+	c.add("topology-churn", KindTree, "spanning tree", "0",
+		fmt.Sprintf("%d topology changes in the minute before %s, more than %d; most from %s", peak, end.Format("15:04:05"), limit, strings.Join(parts, ", ")),
+		devs, total, end.Add(-time.Minute), end)
 }
 
 func linkTimes(l *link) (time.Time, time.Time) { return l.seg.seg.first, l.seg.seg.last }
