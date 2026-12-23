@@ -113,6 +113,14 @@ func (w *Weave) check(m *model) []Finding {
 				fmt.Sprintf("%d devices advertised on %s: %s", len(sv.devices), sv.seg.label, strings.Join(ids, ", ")), sv.devices, len(sv.devices), sv.seg.first, sv.seg.last)
 		}
 	}
+	for _, l := range m.links {
+		devs := []*device{l.a.dev, l.b.dev}
+		first, last := linkTimes(l)
+		if l.duplex {
+			c.add("duplex-mismatch", KindLink, l.label(), l.id,
+				fmt.Sprintf("%s runs %s duplex and %s %s", l.a.label(), duplexOf(l.a), l.b.label(), duplexOf(l.b)), devs, 1, first, last)
+		}
+	}
 	for _, k := range w.malOrder {
 		mf := w.malformed[k]
 		c.add("malformed", KindSegment, mf.label, k.seg,
