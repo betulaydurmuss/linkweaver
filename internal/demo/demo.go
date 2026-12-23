@@ -7,6 +7,8 @@
 package demo
 
 import (
+	"context"
+	"io"
 	"net/netip"
 	"slices"
 	"time"
@@ -14,6 +16,7 @@ import (
 	"github.com/betulaydurmuss/linkweaver/internal/cdp"
 	"github.com/betulaydurmuss/linkweaver/internal/frame"
 	"github.com/betulaydurmuss/linkweaver/internal/lldp"
+	"github.com/betulaydurmuss/linkweaver/internal/pcap"
 	"github.com/betulaydurmuss/linkweaver/internal/stp"
 )
 
@@ -382,4 +385,53 @@ func (g *gen) noise() {
 	for i := range 3 {
 		g.emit(100+float64(i), 10, frame.Build(frame.LLDP, mac(0x99), 0, []byte{0x02, 0x07, 0x04, 0xff}))
 	}
+}
+
+// WritePcap writes the demo as a pcapng file with one interface per tap.
+func WritePcap(w io.Writer) (int, error) {
+	g, err := pcap.NewNGWriter(w)
+	if err != nil {
+		return 0, err
+	}
+	for _, name := range Taps {
+		if _, err := g.AddInterface(pcap.LinkEthernet, name); err != nil {
+			return 0, err
+		}
+	}
+	frames := Frames()
+	for _, f := range frames {
+		if err := g.Write(f.Tap, Start.Add(f.At), f.Data); err != nil {
+			return 0, err
+		}
+	}
+	return len(frames), nil
+}
+
+// Replay calls fn with the demo's frames as they would arrive, speed times
+// faster than real time, until they run out or ctx is done.
+func Replay(ctx context.Context, speed float64, fn func(pcap.Packet)) {
+	if speed <= 0 {
+		speed = 1
+	}
+	begin := time.Now()
+	for _, f := range Frames() {
+		due := begin.Add(time.Duration(float64(f.At) / speed))
+		if wait := time.Until(due); wait > 0 {
+			t := time.NewTimer(wait)
+			select {
+			case <-ctx.Done():
+				t.Stop()
+				return
+			case <-t.C:
+			}
+		} else if ctx.Err() != nil {
+			return
+		}
+		fn(Packet(f))
+	}
+}
+
+// Packet turns a demo frame into a captured packet.
+func Packet(f Frame) pcap.Packet {
+	return pcap.Packet{Time: Start.Add(f.At), Data: f.Data, OrigLen: len(f.Data), Link: pcap.LinkEthernet, Interface: f.Tap, IfName: Taps[f.Tap]}
 }
