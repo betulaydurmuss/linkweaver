@@ -100,6 +100,9 @@ func (w *Weave) check(m *model) []Finding {
 				bridgeDevs(t), len(t.claims), time.Time{}, time.Time{})
 		}
 	}
+	for _, t := range m.trees {
+		c.versions(t)
+	}
 	for _, sv := range m.segs {
 		if len(sv.devices) > 2 {
 			var ids []string
@@ -296,6 +299,35 @@ func (c *checker) churn() {
 	c.add("topology-churn", KindTree, "spanning tree", "0",
 		fmt.Sprintf("%d topology changes in the minute before %s, more than %d; most from %s", peak, end.Format("15:04:05"), limit, strings.Join(parts, ", ")),
 		devs, total, end.Add(-time.Minute), end)
+}
+
+func (c *checker) versions(t *tree) {
+	want := c.w.opts.Policy.Limits().Version
+	has := func(v string) bool { return slices.Contains(t.versions, v) }
+	var why string
+	switch {
+	case want != "" && (len(t.versions) > 1 || !has(want)):
+		why = fmt.Sprintf("the policy expects %s, and the %s runs %s", want, t.label(), strings.Join(t.versions, ", "))
+	case has("stp") && (has("rstp") || has("mstp")):
+		why = fmt.Sprintf("the %s runs %s", t.label(), strings.Join(t.versions, ", "))
+	default:
+		return
+	}
+	var odd []*device
+	for _, br := range t.bridges {
+		for v := range br.vers {
+			if (want != "" && v != want) || (want == "" && v == "stp") {
+				odd = append(odd, br.dev)
+				break
+			}
+		}
+	}
+	ids := make([]string, 0, len(odd))
+	for _, d := range odd {
+		ids = append(ids, d.id)
+	}
+	c.add("stp-mix", KindTree, t.label(), fmt.Sprint(t.vlan),
+		fmt.Sprintf("%s; odd ones out: %s", why, strings.Join(ids, ", ")), odd, len(odd), time.Time{}, time.Time{})
 }
 
 func linkTimes(l *link) (time.Time, time.Time) { return l.seg.seg.first, l.seg.seg.last }
