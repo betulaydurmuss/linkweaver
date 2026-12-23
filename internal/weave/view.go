@@ -523,3 +523,29 @@ func (w *Weave) Trees() []Tree {
 func (w *Weave) Findings() []Finding {
 	return append([]Finding{}, w.derive().findings...)
 }
+
+// maxSteps is how many steps an activity has at most.
+const maxSteps = 120
+
+// Activity returns discovery, BPDUs and topology changes over time.
+func (w *Weave) Activity() Activity {
+	a := Activity{Start: w.first, Step: 1, LLDP: []int{}, CDP: []int{}, BPDU: []int{}, TC: []int{}}
+	secs := w.sortedSeconds()
+	if len(secs) == 0 {
+		return a
+	}
+	span := secs[len(secs)-1] - secs[0] + 1
+	step := (span + maxSteps - 1) / maxSteps
+	n := int((span + step - 1) / step)
+	a.Start, a.Step = time.Unix(secs[0], 0).UTC(), float64(step)
+	a.LLDP, a.CDP, a.BPDU, a.TC = make([]int, n), make([]int, n), make([]int, n), make([]int, n)
+	for _, k := range secs {
+		i := int((k - secs[0]) / step)
+		s := w.seconds[k]
+		a.LLDP[i] += s.lldp
+		a.CDP[i] += s.cdp
+		a.BPDU[i] += s.bpdu
+		a.TC[i] += s.tc
+	}
+	return a
+}
