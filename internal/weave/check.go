@@ -129,6 +129,7 @@ func (w *Weave) check(m *model) []Finding {
 				fmt.Sprintf("%s takes frames up to %d bytes and %s up to %d", l.a.label(), maxFrameOf(l.a), l.b.label(), maxFrameOf(l.b)), devs, 1, first, last)
 		}
 	}
+	c.lost()
 	for _, k := range w.malOrder {
 		mf := w.malformed[k]
 		c.add("malformed", KindSegment, mf.label, k.seg,
@@ -344,6 +345,37 @@ func (c *checker) versions(t *tree) {
 	}
 	c.add("stp-mix", KindTree, t.label(), fmt.Sprint(t.vlan),
 		fmt.Sprintf("%s; odd ones out: %s", why, strings.Join(ids, ", ")), odd, len(odd), time.Time{}, time.Time{})
+}
+
+// lost raises neighbor-lost for speakers whose last advertisement ran out
+// before the capture ended, or that said they were shutting down.
+func (c *checker) lost() {
+	end := c.w.last
+	for _, s := range c.w.order {
+		for _, sp := range s.order {
+			last, ttl, proto := sp.lldpLast, time.Duration(0), "LLDP"
+			if sp.lldp != nil {
+				ttl = time.Duration(sp.lldp.TTL) * time.Second
+			}
+			if sp.cdp != nil && sp.cdpLast.After(last) {
+				last, ttl, proto = sp.cdpLast, time.Duration(sp.cdp.TTL)*time.Second, "CDP"
+			}
+			if last.IsZero() {
+				continue
+			}
+			d := c.m.devOf[sp]
+			p := c.m.portOf[sp]
+			switch {
+			case proto == "LLDP" && ttl == 0:
+				c.add("neighbor-lost", KindDevice, d.id, d.id,
+					fmt.Sprintf("said it was shutting down LLDP on %s (%s) at %s", p.name, s.label, last.Format("15:04:05")), []*device{d}, 1, last, last)
+			case last.Add(ttl).Before(end):
+				c.add("neighbor-lost", KindDevice, d.id, d.id,
+					fmt.Sprintf("last advertised %s on %s (%s) at %s, time to live %s, and was not heard again", proto, p.name, s.label, last.Format("15:04:05"), ttl),
+					[]*device{d}, 1, last, last)
+			}
+		}
+	}
 }
 
 func linkTimes(l *link) (time.Time, time.Time) { return l.seg.seg.first, l.seg.seg.last }
