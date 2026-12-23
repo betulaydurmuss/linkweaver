@@ -53,6 +53,7 @@ func (w *Weave) check(m *model) []Finding {
 	for _, t := range m.trees {
 		c.roots(t)
 	}
+	c.edges()
 	for _, l := range m.links {
 		devs := []*device{l.a.dev, l.b.dev}
 		first, last := linkTimes(l)
@@ -202,6 +203,55 @@ func (c *checker) speakersIn(t *tree) []*speaker {
 		}
 	}
 	return out
+}
+
+// edges raises bpdu-on-edge when another device sends BPDUs on a segment
+// where a device's port is an edge port.
+func (c *checker) edges() {
+	p := c.w.opts.Policy
+	if p == nil {
+		return
+	}
+	for _, sv := range c.m.segs {
+		for _, sp := range sv.seg.order {
+			pt := c.m.portOf[sp]
+			if !p.IsEdge(pt.dev.policyNames(), pt.name) && !p.IsEdge(pt.dev.policyNames(), pt.alt) {
+				continue
+			}
+			n := 0
+			var from []*device
+			var first, last time.Time
+			for _, other := range sv.seg.order {
+				od := c.m.devOf[other]
+				if od == pt.dev {
+					continue
+				}
+				for _, v := range vlans(other) {
+					st := other.bpdus[v]
+					n += st.n
+					if !slices.Contains(from, od) {
+						from = append(from, od)
+					}
+					if first.IsZero() || st.first.Before(first) {
+						first = st.first
+					}
+					if st.lastAt.After(last) {
+						last = st.lastAt
+					}
+				}
+			}
+			if n == 0 {
+				continue
+			}
+			ids := make([]string, 0, len(from))
+			for _, d := range from {
+				ids = append(ids, d.id)
+			}
+			c.add("bpdu-on-edge", KindPort, pt.label(), pt.dev.id,
+				fmt.Sprintf("%d BPDUs from %s on %s, an edge port", n, strings.Join(ids, ", "), pt.label()),
+				append([]*device{pt.dev}, from...), n, first, last)
+		}
+	}
 }
 
 func linkTimes(l *link) (time.Time, time.Time) { return l.seg.seg.first, l.seg.seg.last }
