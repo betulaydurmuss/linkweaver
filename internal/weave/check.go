@@ -1,0 +1,263 @@
+package weave
+
+import (
+	"cmp"
+	"fmt"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/betulaydurmuss/linkweaver/internal/stp"
+)
+
+// Finding is one problem found, about one subject.
+type Finding struct {
+	Code    string `json:"code"`
+	Level   string `json:"level"`
+	Title   string `json:"title"`
+	Kind    string `json:"kind"`
+	Subject string `json:"subject"`
+	// Ref is what the panel links to: a device id, a link id, a segment
+	// key or a tree's VLAN.
+	Ref     string    `json:"ref"`
+	Detail  string    `json:"detail"`
+	Devices []string  `json:"devices"`
+	Count   int       `json:"count"`
+	First   time.Time `json:"first"`
+	Last    time.Time `json:"last"`
+}
+
+type checker struct {
+	w   *Weave
+	m   *model
+	out []Finding
+}
+
+func (c *checker) add(code, kind, subject, ref, detail string, devs []*device, count int, first, last time.Time) {
+	ch := CheckFor(code)
+	ids := []string{}
+	for _, d := range devs {
+		if d != nil && !slices.Contains(ids, d.id) {
+			ids = append(ids, d.id)
+		}
+	}
+	c.out = append(c.out, Finding{
+		Code: code, Level: ch.Level, Title: ch.Title, Kind: kind, Subject: subject, Ref: ref,
+		Detail: detail, Devices: ids, Count: count, First: first, Last: last,
+	})
+}
+
+func (w *Weave) check(m *model) []Finding {
+	c := &checker{w: w, m: m}
+	p := w.opts.Policy
+	for _, t := range m.trees {
+		c.roots(t)
+	}
+	for _, l := range m.links {
+		devs := []*device{l.a.dev, l.b.dev}
+		first, last := linkTimes(l)
+		if l.native {
+			c.add("native-vlan-mismatch", KindLink, l.label(), l.id,
+				fmt.Sprintf("%s carries VLAN %d untagged and %s VLAN %d", l.a.label(), nativeOf(l.a), l.b.label(), nativeOf(l.b)), devs, 1, first, last)
+		}
+	}
+	if p.HasDevices() {
+		for _, d := range m.devices {
+			if !p.Known(d.policyNames()) {
+				c.add("unknown-device", KindDevice, d.id, d.id,
+					fmt.Sprintf("%s (%s) seen on %s, which the policy's device lines do not name", d.id, d.role, segList(m, d)), []*device{d}, len(d.speakers), d.first, d.last)
+			}
+		}
+	}
+	for _, t := range m.trees {
+		if len(t.moves) > 0 {
+			var parts []string
+			for _, mv := range t.moves {
+				parts = append(parts, fmt.Sprintf("to %s at %s", bridgeText(mv.To, mv.ToDevice), mv.Time.Format("15:04:05")))
+			}
+			devs := []*device{}
+			for _, ch := range t.changes {
+				devs = append(devs, m.byID[ch.Device])
+			}
+			c.add("root-change", KindTree, t.label(), fmt.Sprint(t.vlan),
+				fmt.Sprintf("the root moved %s: %s", times(len(t.moves)), strings.Join(parts, ", ")), devs, len(t.moves), t.moves[0].Time, t.moves[len(t.moves)-1].Time)
+		}
+	}
+	for _, t := range m.trees {
+		if len(t.claims) > 1 {
+			var roots []string
+			for _, br := range t.bridges {
+				if !br.alive || br.last.Root == t.root {
+					continue
+				}
+				r := bridgeText(br.last.Root.String(), devID(m.deviceByMAC(br.last.Root.MAC)))
+				roots = append(roots, br.dev.id+" names "+r)
+			}
+			c.add("split-root", KindTree, t.label(), fmt.Sprint(t.vlan),
+				fmt.Sprintf("most bridges name %s as the root; %s", bridgeText(t.root.String(), devID(t.rootDev)), strings.Join(roots, "; ")),
+				bridgeDevs(t), len(t.claims), time.Time{}, time.Time{})
+		}
+	}
+	for _, sv := range m.segs {
+		if len(sv.devices) > 2 {
+			var ids []string
+			for _, d := range sv.devices {
+				ids = append(ids, d.id)
+			}
+			c.add("shared-segment", KindSegment, sv.seg.label, sv.seg.key,
+				fmt.Sprintf("%d devices advertised on %s: %s", len(sv.devices), sv.seg.label, strings.Join(ids, ", ")), sv.devices, len(sv.devices), sv.seg.first, sv.seg.last)
+		}
+	}
+	for _, k := range w.malOrder {
+		mf := w.malformed[k]
+		c.add("malformed", KindSegment, mf.label, k.seg,
+			fmt.Sprintf("%d unreadable %s from %s on %s: %s", mf.n, k.proto, k.mac, mf.label, mf.err), nil, mf.n, mf.first, mf.last)
+	}
+	order := map[string]int{}
+	for i, ch := range Checks {
+		order[ch.Code] = i
+	}
+	slices.SortStableFunc(c.out, func(a, b Finding) int { return cmp.Compare(order[a.Code], order[b.Code]) })
+	if len(c.out) > w.opts.MaxFindings {
+		c.out = c.out[:w.opts.MaxFindings]
+	}
+	return c.out
+}
+
+// roots raises rogue-root for every root a policy does not allow that
+// any bridge named during the capture.
+func (c *checker) roots(t *tree) {
+	p := c.w.opts.Policy
+	if !p.HasRoots() {
+		return
+	}
+	type seen struct {
+		id          stp.BridgeID
+		by          []*device
+		n           int
+		first, last time.Time
+	}
+	var list []*seen
+	note := func(id stp.BridgeID, d *device, at time.Time) {
+		if id.MAC.IsZero() {
+			return
+		}
+		for _, s := range list {
+			if s.id == id {
+				if !slices.Contains(s.by, d) {
+					s.by = append(s.by, d)
+				}
+				s.n++
+				if at.After(s.last) {
+					s.last = at
+				}
+				return
+			}
+		}
+		list = append(list, &seen{id: id, by: []*device{d}, n: 1, first: at, last: at})
+	}
+	for _, sp := range c.speakersIn(t) {
+		st := sp.bpdus[t.vlan]
+		d := c.m.devOf[sp]
+		for _, cl := range st.claims {
+			note(cl.to, d, cl.at)
+		}
+		if len(st.claims) == 0 {
+			note(st.last.Root, d, st.first)
+		} else {
+			note(st.claims[0].from, d, st.first)
+		}
+	}
+	for _, s := range list {
+		rd := c.m.deviceByMAC(s.id.MAC)
+		names := []string{s.id.MAC.String()}
+		if rd != nil {
+			names = append(names, rd.policyNames()...)
+		}
+		if p.RootAllowed(names) {
+			continue
+		}
+		by := make([]string, 0, len(s.by))
+		for _, d := range s.by {
+			by = append(by, d.id)
+		}
+		subject, ref := s.id.String(), fmt.Sprint(t.vlan)
+		kind := KindTree
+		if rd != nil {
+			subject, ref, kind = rd.id, rd.id, KindDevice
+		}
+		c.add("rogue-root", kind, subject, ref,
+			fmt.Sprintf("%s was named root of the %s by %s", bridgeText(s.id.String(), devID(rd)), t.label(), strings.Join(by, ", ")),
+			append([]*device{rd}, s.by...), len(s.by), s.first, s.last)
+	}
+}
+
+func (c *checker) speakersIn(t *tree) []*speaker {
+	var out []*speaker
+	for _, s := range c.w.order {
+		for _, sp := range s.order {
+			if sp.bpdus[t.vlan] != nil {
+				out = append(out, sp)
+			}
+		}
+	}
+	return out
+}
+
+func linkTimes(l *link) (time.Time, time.Time) { return l.seg.seg.first, l.seg.seg.last }
+
+func segList(m *model, d *device) string {
+	var out []string
+	for _, sv := range m.segs {
+		if slices.Contains(sv.devices, d) {
+			out = append(out, sv.seg.label)
+		}
+	}
+	return strings.Join(out, ", ")
+}
+
+func bridgeDevs(t *tree) []*device {
+	out := make([]*device, 0, len(t.bridges))
+	for _, br := range t.bridges {
+		out = append(out, br.dev)
+	}
+	return out
+}
+
+func devID(d *device) string {
+	if d == nil {
+		return ""
+	}
+	return d.id
+}
+
+// bridgeText writes a bridge ID with the device behind it, if known.
+func bridgeText(id, dev string) string {
+	if dev == "" {
+		return id
+	}
+	return dev + " (" + id + ")"
+}
+
+func plural(n int, noun string) string {
+	if n == 1 {
+		return "1 " + noun
+	}
+	return fmt.Sprintf("%d %ss", n, noun)
+}
+
+func times(n int) string {
+	if n == 1 {
+		return "once"
+	}
+	return fmt.Sprintf("%d times", n)
+}
+
+// versionText returns the software a device advertised when it names a
+// version: text with a digit in it.
+func versionText(d *device) string {
+	if !strings.ContainsAny(d.software, "0123456789") {
+		return ""
+	}
+	return d.software
+}
