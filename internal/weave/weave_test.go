@@ -2,11 +2,14 @@ package weave_test
 
 import (
 	"net/netip"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/betulaydurmuss/linkweaver/internal/cdp"
+	"github.com/betulaydurmuss/linkweaver/internal/demo"
 	"github.com/betulaydurmuss/linkweaver/internal/frame"
 	"github.com/betulaydurmuss/linkweaver/internal/lldp"
 	"github.com/betulaydurmuss/linkweaver/internal/pcap"
@@ -24,12 +27,186 @@ func load(t *testing.T, text string) *policy.Policy {
 	return p
 }
 
+// campus feeds the demo capture, one segment per tap.
+func campus(t *testing.T, o weave.Options) *weave.Weave {
+	t.Helper()
+	w := weave.New(o)
+	for _, f := range demo.Frames() {
+		fr, err := frame.Decode(pcap.LinkEthernet, f.Data)
+		if err != nil {
+			t.Fatal(err)
+		}
+		w.Add("demo#"+strconv.Itoa(f.Tap), demo.Taps[f.Tap], fr, demo.Start.Add(f.At))
+	}
+	return w
+}
+
 func codes(fs []weave.Finding) map[string][]weave.Finding {
 	m := map[string][]weave.Finding{}
 	for _, f := range fs {
 		m[f.Code] = append(m[f.Code], f)
 	}
 	return m
+}
+
+func TestCampusFindsEveryCheck(t *testing.T) {
+	w := campus(t, weave.Options{Policy: load(t, demo.Policy)})
+	got := codes(w.Findings())
+	for _, c := range weave.Checks {
+		if len(got[c.Code]) == 0 {
+			t.Errorf("%s not found", c.Code)
+		}
+	}
+	if f := got["rogue-root"][0]; f.Level != weave.Bad || f.Kind != weave.KindDevice || f.Ref != "00:00:5e:00:53:66" {
+		t.Errorf("rogue root: %+v", f)
+	}
+	if f := got["bpdu-on-edge"][0]; f.Subject != "acc-1 Gi0/5" || f.Kind != weave.KindPort {
+		t.Errorf("edge: %+v", f)
+	}
+	if f := got["native-vlan-mismatch"][0]; !strings.Contains(f.Detail, "VLAN 1 untagged") {
+		t.Errorf("native: %+v", f)
+	}
+	if f := got["neighbor-lost"][0]; f.Ref != "ap-1" {
+		t.Errorf("lost: %+v", f)
+	}
+	var names []string
+	for _, f := range got["unknown-device"] {
+		names = append(names, f.Ref)
+	}
+	if !slices.Equal(names, []string{"00:00:5e:00:53:66", "prn-3f"}) {
+		t.Errorf("unknown devices %v", names)
+	}
+	// Serious findings come first.
+	fs := w.Findings()
+	for i := 1; i < len(fs); i++ {
+		if weave.Rank(fs[i].Level) > weave.Rank(fs[i-1].Level) {
+			t.Fatalf("finding %d out of order", i)
+		}
+	}
+
+	s := w.Summary()
+	if s.Devices != 12 || s.Switches != 8 || s.Links != 10 || s.Blocked != 2 || s.Segments != 12 || s.Trees != 1 ||
+		s.RootDevice != "core-1" || s.RootMoves != 6 || s.Changes != 72 || s.Malformed != 3 || s.Dropped != 0 ||
+		s.Bad != 3 || s.Warn != 13 || s.Info != 1 || s.LLDP != 455 || s.CDP != 180 || s.BPDUs != 3600 || s.Other != 40 {
+		t.Fatalf("%+v", s)
+	}
+	if s.Duration < 590 || s.Start != demo.Start {
+		t.Fatalf("duration %v start %v", s.Duration, s.Start)
+	}
+}
+
+func TestCampusWithoutPolicy(t *testing.T) {
+	got := codes(campus(t, weave.Options{}).Findings())
+	for _, code := range []string{"rogue-root", "bpdu-on-edge", "unknown-device"} {
+		if len(got[code]) != 0 {
+			t.Errorf("%s needs a policy", code)
+		}
+	}
+	for _, code := range []string{"native-vlan-mismatch", "root-change", "split-root", "stp-mix", "malformed"} {
+		if len(got[code]) == 0 {
+			t.Errorf("%s missing without a policy", code)
+		}
+	}
+	// Without a policy, versions are only told apart from each other.
+	if f := got["stp-mix"][0]; !strings.Contains(f.Detail, "rstp") || !strings.Contains(f.Detail, "stp") {
+		t.Errorf("%+v", f)
+	}
+}
+
+func TestCampusViews(t *testing.T) {
+	w := campus(t, weave.Options{Policy: load(t, demo.Policy)})
+	ds := w.Devices()
+	if len(ds) != 12 || ds[0].Role != "switch" || ds[len(ds)-1].Role == "switch" {
+		t.Fatalf("%+v", ds)
+	}
+	roles := map[string]string{}
+	for _, d := range ds {
+		roles[d.ID] = d.Role
+	}
+	want := map[string]string{"core-1": "switch", "rtr-1": "router", "ap-1": "ap", "phone-7": "phone", "prn-3f": "host", "00:00:5e:00:53:66": "switch"}
+	for id, role := range want {
+		if roles[id] != role {
+			t.Errorf("%s: %q, want %q", id, roles[id], role)
+		}
+	}
+
+	d, ok := w.Device("acc-1")
+	if !ok || d.Platform != "EX-2960X-48" || len(d.PortList) == 0 || len(d.Bridges) != 1 || d.Level != weave.Bad {
+		t.Fatalf("%+v", d.Device)
+	}
+	var blocked, edge bool
+	for _, p := range d.PortList {
+		if p.Role == "alternate" {
+			blocked = true
+		}
+		if p.Edge {
+			edge = true
+		}
+	}
+	if !blocked || !edge {
+		t.Errorf("acc-1 ports: blocked %v edge %v", blocked, edge)
+	}
+	if _, ok := w.Device("nobody"); ok {
+		t.Fatal("found nobody")
+	}
+
+	ls := w.Links()
+	var at []string
+	for _, l := range ls {
+		if l.Blocked != "" {
+			at = append(at, l.Blocked)
+		}
+	}
+	slices.Sort(at)
+	if len(ls) != 10 || !slices.Equal(at, []string{"acc-1", "acc-2"}) {
+		t.Fatalf("links %d blocked %v", len(ls), at)
+	}
+
+	kinds := map[string]int{}
+	for _, s := range w.Segments() {
+		kinds[s.Kind]++
+	}
+	if kinds["link"] != 10 || kinds["shared"] != 1 || kinds["stub"]+kinds["quiet"] != 1 {
+		t.Fatalf("%v", kinds)
+	}
+
+	ts := w.Trees()
+	if len(ts) != 1 || ts[0].RootDevice != "core-1" || ts[0].RootPriority != 4096 || len(ts[0].Moves) != 6 || len(ts[0].Bridges) != 7 {
+		t.Fatalf("%d trees", len(ts))
+	}
+
+	a := w.Activity()
+	if len(a.BPDU) == 0 || len(a.BPDU) > 120 || len(a.LLDP) != len(a.BPDU) || len(a.TC) != len(a.BPDU) {
+		t.Fatalf("activity %d", len(a.BPDU))
+	}
+	sum := 0
+	for _, n := range a.BPDU {
+		sum += n
+	}
+	if sum != 3600 {
+		t.Fatalf("activity counts %d BPDUs", sum)
+	}
+}
+
+func TestCampusLearn(t *testing.T) {
+	w := campus(t, weave.Options{})
+	d := w.Learn()
+	if !slices.Equal(d.Policy.Roots, []string{"core-1"}) || len(d.Policy.Devices) == 0 || len(d.Policy.Edges) == 0 || len(d.Skipped) == 0 {
+		t.Fatalf("%+v", d.Policy)
+	}
+	if slices.Contains(d.Policy.Devices, "00:00:5e:00:53:66") {
+		t.Fatal("the rogue switch was learned")
+	}
+	text := d.Text("demo.pcapng")
+	if !strings.HasPrefix(text, "# Drafted by linkweaver from demo.pcapng.") || !strings.Contains(text, "root core-1\n") {
+		t.Fatal(text)
+	}
+	// The draft reads back, and with it the rogue switch is flagged; so is
+	// the lab, whose root the draft does not name.
+	got := codes(campus(t, weave.Options{Policy: load(t, text)}).Findings())
+	if len(got["rogue-root"]) == 0 || got["rogue-root"][0].Ref != "00:00:5e:00:53:66" || len(got["unknown-device"]) != 1 {
+		t.Fatalf("%v", got)
+	}
 }
 
 func TestEmpty(t *testing.T) {
@@ -45,6 +222,14 @@ func TestEmpty(t *testing.T) {
 	}
 	if w.Policy() != nil {
 		t.Fatal("policy")
+	}
+}
+
+func TestLimits(t *testing.T) {
+	w := campus(t, weave.Options{MaxSegments: 2, MaxSpeakers: 3, MaxFindings: 1, MaxSeconds: 10})
+	s := w.Summary()
+	if s.Segments != 2 || s.Dropped == 0 || len(w.Findings()) > 1 {
+		t.Fatalf("%+v", s)
 	}
 }
 
