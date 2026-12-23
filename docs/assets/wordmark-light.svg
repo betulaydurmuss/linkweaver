@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="460" height="96" viewBox="0 0 460 96">
+  <path d="M12 30 C 34 30, 50 62, 72 62" fill="none" stroke="#111111" stroke-width="5"/>
+  <path d="M12 62 C 34 62, 50 30, 72 30" fill="none" stroke="#a3a39e" stroke-width="5"/>
+  <circle cx="12" cy="30" r="6" fill="#111111"/>
+  <circle cx="12" cy="62" r="6" fill="#111111"/>
+  <circle cx="72" cy="30" r="6" fill="#111111"/>
+  <circle cx="72" cy="62" r="6" fill="#111111"/>
+  <text x="92" y="58" font-family="Avenir Next, Century Gothic, Futura, Segoe UI, sans-serif" font-size="42" font-weight="600" letter-spacing="-1" fill="#111111">linkweaver</text>
+  <text x="94" y="82" font-family="Avenir Next, Century Gothic, Futura, Segoe UI, sans-serif" font-size="14" letter-spacing="0.3" fill="#74746f">how your switches are wired, from what they tell each other</text>
+</svg>
